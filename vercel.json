@@ -1,6 +1,9 @@
 {
   "regions": ["icn1"],
-  "rewrites": [{ "source": "/", "destination": "/api/page" }],
+  "rewrites": [
+    { "source": "/", "destination": "/api/page" },
+    { "source": "/index.html", "destination": "/api/page" }
+  ],
   "functions": {
     "api/page.js": { "includeFiles": "api/_page.html" }
   }

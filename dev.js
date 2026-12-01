@@ -5,7 +5,7 @@ const around = require('./api/around');
 
 http.createServer((req, res) => {
   const p = new URL(req.url, 'http://x').pathname;
-  if (p === '/') return page(req, res);
+  if (p === '/' || p === '/index.html') return page(req, res);
   if (p === '/api/around') return around(req, res);
   res.statusCode = 404;
   res.end();
