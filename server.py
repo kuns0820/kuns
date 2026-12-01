@@ -1,9 +1,13 @@
-"""로컬 유가 웹페이지. 실행: python3 server.py → http://localhost:8000"""
+"""유가 웹페이지. 로컬: python3 server.py → http://localhost:8000 / Render: render.yaml 참고"""
+import base64
+import hmac
 import json
 import math
+import os
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -34,9 +38,33 @@ def around_stations(x, y, radius, prodcd):
     return sorted(out, key=lambda o: (o["PRICE"], o["DISTANCE"]))
 
 
+PASSWORD = env("APP_PASSWORD")  # 설정하면 접속 시 비밀번호 요구 (아이디는 아무거나)
+
+
 class Handler(BaseHTTPRequestHandler):
+    def authorized(self):
+        if not PASSWORD:
+            return True
+        auth = self.headers.get("Authorization", "")
+        try:
+            given = base64.b64decode(auth.removeprefix("Basic ")).decode().partition(":")[2]
+        except Exception:
+            given = ""
+        if auth.startswith("Basic ") and hmac.compare_digest(given.encode(), PASSWORD.encode()):
+            return True
+        # 브라우저 기본 로그인 창을 띄움 (휴대폰도 동일, 한 번 넣으면 브라우저가 기억)
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="oil", charset="UTF-8"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/healthz":  # Render 상태 확인용 (비밀번호 없이)
+            return self.reply(200, {"ok": True})
+        if not self.authorized():
+            return
         if u.path == "/api/around":
             return self.around(parse_qs(u.query))
         if u.path not in ("/", "/index.html"):  # .env, ca.pem 등은 내보내지 않음
@@ -79,5 +107,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print("http://localhost:8000 열기 (종료: Ctrl+C)")
-    HTTPServer(("127.0.0.1", 8000), Handler).serve_forever()  # 내 PC에서만 접속 가능
+    if os.environ.get("RENDER"):  # Render: 외부 접속 허용, 비밀번호 필수
+        if not PASSWORD:
+            sys.exit("APP_PASSWORD 환경변수가 없습니다. 공개 서버라 비밀번호 없이는 시작하지 않습니다.")
+        addr = ("0.0.0.0", int(os.environ.get("PORT", "10000")))
+    else:  # 로컬: 내 PC에서만 접속 가능
+        addr = ("127.0.0.1", 8000)
+        print("http://localhost:8000 열기 (종료: Ctrl+C)")
+    ThreadingHTTPServer(addr, Handler).serve_forever()
