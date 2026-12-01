@@ -39,6 +39,8 @@
   .pin span { position:relative; display:inline-block; padding:2px 6px; border-radius:6px; background:#2563eb; color:#fff; font:700 12px/1.4 sans-serif; box-shadow:0 1px 3px #0005; }
   .pin span::after { content:""; position:absolute; left:50%; bottom:-5px; margin-left:-5px; border:5px solid transparent; border-bottom:0; border-top-color:#2563eb; }
   .pin.best span { background:#dc2626; } .pin.best span::after { border-top-color:#dc2626; }
+  .pin.ev span { background:#16a34a; } .pin.ev span::after { border-top-color:#16a34a; }
+  .info a { color:#2563eb; }
   .pin.home { font-size:28px; line-height:1; padding:0; }
   .info hr { border:0; border-top:1px solid #e5e7eb; margin:4px 0; }
   .info { margin-bottom:8px; padding:6px 10px; border-radius:8px; background:#fff; color:#1b1d21; font-size:13px; box-shadow:0 2px 6px #0004; white-space:nowrap; }
@@ -49,9 +51,12 @@
 <main>
 
   <section>
-    <h2>내 주변 주유소</h2>
+    <h2 id="title">내 주변 주유소</h2>
     <form id="near">
       <input name="addr" placeholder="주소 또는 장소명 (예: 스타벅스 낙성대, 은마아파트)" maxlength="100" required aria-label="주소 또는 장소명">
+      <select name="kind" aria-label="찾을 곳">
+        <option value="gas">주유소</option><option value="ev">전기차 충전소</option>
+      </select>
       <select name="prodcd" aria-label="유종">
         <option value="C004">실내등유</option><option value="B027">휘발유</option>
         <option value="D047">경유</option><option value="B034">고급휘발유</option><option value="K015">LPG</option>
@@ -173,29 +178,66 @@
     }
   }
 
-  // 2단계: 기준 위치 주변 주유소
+  const km = m => (m / 1000).toFixed(1) + 'km';
+
+  // 주유소: 오피넷(서버 경유) → 공통 형태 {lat, lon, rank, pin, head, name, sub, popup}. rank 낮을수록 앞(가격)
+  async function gasItems() {
+    const st = await getJSON('/api/around?' + new URLSearchParams({
+      lat: place.lat, lon: place.lon, prodcd: near.prodcd.value, radius: near.radius.value }));
+    return st.map(o => ({ lat: o.lat, lon: o.lon, rank: +o.PRICE, pin: won(o.PRICE), head: won(o.PRICE),
+      name: o.OS_NM, sub: km(o.DISTANCE), popup: `<b>${esc(o.OS_NM)}</b><br>${won(o.PRICE)} · ${km(o.DISTANCE)}` }));
+  }
+
+  // 전기차 충전소: 카카오 장소검색 (지금 쓰는 카카오 키로 동작, 가까운 순 최대 45곳)
+  // ponytail: 위치/이름만. 급속·완속·실시간 사용 가능 여부가 필요하면 환경공단 충전소 API(data.go.kr 키) 추가
+  async function evItems() {
+    await mapReady;
+    const S = kakao.maps.services.Status, all = [];
+    await new Promise((ok, fail) => new kakao.maps.services.Places().keywordSearch('전기차충전소', (res, status, pg) => {
+      if (status === S.ZERO_RESULT) return ok();
+      if (status !== S.OK) return fail(new Error('충전소 검색 실패'));
+      all.push(...res);
+      pg.hasNextPage ? pg.nextPage() : ok();
+    }, { location: new kakao.maps.LatLng(place.lat, place.lon), radius: +near.radius.value, sort: kakao.maps.services.SortBy.DISTANCE }));
+    return all.filter(p => p.category_name.includes('충전소')).map(p => ({  // 설치업체 등 충전소 아닌 곳 제외
+      lat: +p.y, lon: +p.x, rank: +p.distance, pin: '⚡', head: '⚡ ' + km(p.distance),
+      name: p.place_name, sub: p.road_address_name || p.address_name,
+      popup: `<b>${esc(p.place_name)}</b><br>${km(p.distance)} · <a href="${esc(p.place_url)}" target="_blank" rel="noopener">카카오맵에서 보기</a>` }));
+  }
+
+  // 주유소/충전소 전환: 충전소일 땐 유종 숨김
+  function syncKind() {
+    const ev = near.kind.value === 'ev';
+    near.prodcd.hidden = ev;
+    document.getElementById('title').textContent = ev ? '내 주변 전기차 충전소' : '내 주변 주유소';
+  }
+
+  // 2단계: 기준 위치 주변 주유소/충전소
   async function loadNear() {
+    syncKind();
     if (!place) return;
     if (weatherFor !== place) loadWeather(place);
     try { localStorage.setItem('oilNear', new URLSearchParams(new FormData(near)).toString()); } catch {}
     found.textContent = '기준 위치: ' + place.name;
     list.innerHTML = '<li class="msg">찾는 중…</li>';
+    const ev = near.kind.value === 'ev', seq = ++loadSeq;
     try {
-      const st = await getJSON('/api/around?' + new URLSearchParams({
-        lat: place.lat, lon: place.lon, prodcd: near.prodcd.value, radius: near.radius.value }));
-      list.innerHTML = st.length
-        ? st.map((o, i) => `<li data-i="${i}"><span class="price">${won(o.PRICE)}</span>
-            <span>${esc(o.OS_NM)}<br><span class="addr">${(o.DISTANCE / 1000).toFixed(1)}km</span></span></li>`).join('')
-        : '<li class="msg">반경 안에 해당 유종을 파는 주유소가 없어요. 반경을 늘려 보세요.</li>';
-      drawMap(st);
+      const items = await (ev ? evItems() : gasItems());
+      if (seq !== loadSeq) return;  // 그사이 다시 조회했으면 이전 결과는 버림
+      list.innerHTML = items.length
+        ? items.map((o, i) => `<li data-i="${i}"><span class="price">${o.head}</span>
+            <span>${esc(o.name)}<br><span class="addr">${esc(o.sub)}</span></span></li>`).join('')
+        : `<li class="msg">반경 안에 ${ev ? '충전소가' : '해당 유종을 파는 주유소가'} 없어요. 반경을 늘려 보세요.</li>`;
+      drawMap(items, ev);
     } catch (err) {
-      list.innerHTML = `<li class="msg">${esc(err.message)}</li>`;
+      if (seq === loadSeq) list.innerHTML = `<li class="msg">${esc(err.message)}</li>`;
     }
   }
+  let loadSeq = 0;
 
-  // 지도: 카카오맵. 🚩 = 검색 위치, 가격 깃발 = 주유소 (빨강 = 최저가)
+  // 지도: 카카오맵. 🚩 = 검색 위치, 가격 깃발 = 주유소 (빨강 = 최저가), ⚡ 초록 깃발 = 충전소
   const mapEl = document.getElementById('map');
-  let map, info, overlays = [], pins = [], markers = [], lastLevel = null;
+  let map, info, overlays = [], pins = [], markers = [], lastLevel = null, evMode = false;
 
   // 카카오 JS 키는 서버(/api/config)에서 받아옴 — 저장소에 키를 두지 않기 위해
   const config = getJSON('/api/config');
@@ -230,30 +272,31 @@
     bucket.push(o);
   }
 
-  // 화면에서 겹치는 주유소 깃발은 하나로 묶음: 가장 싼 곳 가격 + "외 N", 누르면 묶인 목록
+  // 화면에서 겹치는 깃발은 하나로 묶음: 대표(가장 싼/가까운 곳) + "외 N", 누르면 묶인 목록
   function layoutPins() {
     pins.forEach(o => o.setMap(null));
     pins = [];
     lastLevel = map.getLevel();
     const proj = map.getProjection();
-    const min = Math.min(...markers.map(m => m.price));
+    const min = Math.min(...markers.map(m => m.rank));
     const groups = [];
-    for (const m of [...markers].sort((a, b) => a.price - b.price)) {  // 싼 곳이 묶음 대표
+    for (const m of [...markers].sort((a, b) => a.rank - b.rank)) {  // 순위 높은 곳이 묶음 대표
       const pt = proj.containerPointFromCoords(m.pos);
       const g = groups.find(g => Math.abs(g.pt.x - pt.x) < 80 && Math.abs(g.pt.y - pt.y) < 28);  // 깃발 크기 정도
       g ? g.members.push(m) : groups.push({ pt, members: [m] });
     }
     for (const { members: [lead, ...rest] } of groups) {
-      const best = lead.price === min;
-      const label = won(lead.price) + (rest.length ? ` 외 ${rest.length}` : '');
+      const best = !evMode && lead.rank === min;  // 빨강은 주유소 최저가만
+      const label = lead.pin + (rest.length ? ` 외 ${rest.length}` : '');
       const popup = rest.length ? [lead, ...rest].map(m => m.popup).join('<hr>') + '<br><small>확대하면 나뉘어 보여요</small>' : lead.popup;
-      addPin(lead.pos, `<div class="pin${best ? ' best' : ''}"><span>${label}</span></div>`, popup,
+      addPin(lead.pos, `<div class="pin${best ? ' best' : ''}${evMode ? ' ev' : ''}"><span>${label}</span></div>`, popup,
         { xAnchor: 0.5, yAnchor: 1, zIndex: best ? 500 : 100 }, pins);
     }
   }
 
-  async function drawMap(st) {
+  async function drawMap(items, ev) {
     try { await mapReady; } catch { return; }
+    evMode = ev;
     overlays.forEach(o => o.setMap(null));
     overlays = [];
     info.setMap(null);
@@ -266,14 +309,11 @@
 
     addPin(center, '<div class="pin home">🚩</div>', '검색 위치<br>' + esc(place.name),
       { xAnchor: 0.15, yAnchor: 0.95, zIndex: 1000 });
-    markers = st.map(o => ({
-      pos: new kakao.maps.LatLng(o.lat, o.lon),
-      price: +o.PRICE,
-      popup: `<b>${esc(o.OS_NM)}</b><br>${won(o.PRICE)} · ${(o.DISTANCE / 1000).toFixed(1)}km`,
-    }));
+    markers = items.map(o => ({ ...o, pos: new kakao.maps.LatLng(o.lat, o.lon) }));
 
-    // 반경 원이 다 보이게 (위도 1도 ≈ 111km)
-    const dLat = r / 111000, dLon = r / (111000 * Math.cos(place.lat * Math.PI / 180));
+    // 반경 원이 다 보이게 (위도 1도 ≈ 111km). 충전소는 가까운 45곳까지만 오므로 결과가 있는 범위까지만 확대
+    const view = ev && items.length ? Math.min(r, Math.max(300, Math.max(...items.map(o => o.rank)) * 1.15)) : r;
+    const dLat = view / 111000, dLon = view / (111000 * Math.cos(place.lat * Math.PI / 180));
     map.setBounds(new kakao.maps.LatLngBounds(
       new kakao.maps.LatLng(place.lat - dLat, place.lon - dLon),
       new kakao.maps.LatLng(place.lat + dLat, place.lon + dLon)));
@@ -297,6 +337,7 @@
     } catch {}
   }
   restore(near, 'oilNear');
+  syncKind();
   try { place = JSON.parse(localStorage.getItem('oilPlace')); } catch {}
   near.addEventListener('submit', searchPlace);
   near.addEventListener('change', e => e.target.name !== 'addr' && loadNear());
