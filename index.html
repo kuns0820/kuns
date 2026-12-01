@@ -73,7 +73,7 @@
   let place = null;  // 선택된 기준 위치 {lat, lon, name}
 
   // GitHub Pages에서 열면 조회는 Vercel 함수로 보냄 (키는 Vercel에만 있음). 그 외(로컬/Vercel)는 같은 서버
-  const VERCEL_URL = 'https://__VERCEL_HOST__';  // Vercel 배포 후 주소로 교체
+  const VERCEL_URL = 'https://kuns-beta.vercel.app';
   const API = location.hostname.endsWith('github.io') ? VERCEL_URL : '';
 
   let pw = '';
