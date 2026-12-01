@@ -12,7 +12,6 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; }
   main { max-width:720px; margin:0 auto; padding:24px 16px; }
-  h2 { font-size:16px; margin:0 0 12px; }
   section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
   form { display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
   input[name=addr] { flex:1 1 220px; }
@@ -53,7 +52,6 @@
 <main>
 
   <section>
-    <h2 id="title">내 주변 주유소</h2>
     <form id="near">
       <input name="addr" placeholder="주소 또는 장소명 (예: 스타벅스 낙성대, 은마아파트)" maxlength="100" required aria-label="주소 또는 장소명">
       <select name="kind" aria-label="찾을 곳">
@@ -221,7 +219,6 @@
   function syncKind() {
     const ev = near.kind.value === 'ev';
     near.prodcd.hidden = ev;
-    document.getElementById('title').textContent = ev ? '내 주변 전기차 충전소' : '내 주변 주유소';
   }
 
   // 2단계: 기준 위치 주변 주유소/충전소
