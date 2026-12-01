@@ -40,6 +40,8 @@
   .pin span::after { content:""; position:absolute; left:50%; bottom:-5px; margin-left:-5px; border:5px solid transparent; border-bottom:0; border-top-color:#2563eb; }
   .pin.best span { background:#dc2626; } .pin.best span::after { border-top-color:#dc2626; }
   .pin.ev span { background:#16a34a; } .pin.ev span::after { border-top-color:#16a34a; }
+  .pin.sc span { background:#dc2626; } .pin.sc span::after { border-top-color:#dc2626; }
+  .price .sc { color:#dc2626; }
   .info a { color:#2563eb; }
   .pin.home { font-size:28px; line-height:1; padding:0; }
   .info hr { border:0; border-top:1px solid #e5e7eb; margin:4px 0; }
@@ -188,21 +190,31 @@
       name: o.OS_NM, sub: km(o.DISTANCE), popup: `<b>${esc(o.OS_NM)}</b><br>${won(o.PRICE)} · ${km(o.DISTANCE)}` }));
   }
 
-  // 전기차 충전소: 카카오 장소검색 (지금 쓰는 카카오 키로 동작, 가까운 순 최대 45곳)
+  // 카카오 장소검색: 기준 위치 반경 안, 가까운 순, 페이지 끝까지(카카오 제한 최대 45곳)
+  function nearbyKeyword(q) {
+    const S = kakao.maps.services.Status, all = [];
+    return new Promise((ok, fail) => new kakao.maps.services.Places().keywordSearch(q, (res, status, pg) => {
+      if (status === S.ZERO_RESULT) return ok(all);
+      if (status !== S.OK) return fail(new Error('충전소 검색 실패'));
+      all.push(...res);
+      pg.hasNextPage ? pg.nextPage() : ok(all);
+    }, { location: new kakao.maps.LatLng(place.lat, place.lon), radius: +near.radius.value, sort: kakao.maps.services.SortBy.DISTANCE }));
+  }
+
+  // 전기차 충전소: 일반 충전소 + 테슬라 슈퍼차저(따로 검색 → 45곳 제한에 밀려 빠지지 않게)
+  // 카카오 표기는 '수퍼차저'. 이름에 수퍼/슈퍼차저가 있으면 슈퍼차저(빨강)
   // ponytail: 위치/이름만. 급속·완속·실시간 사용 가능 여부가 필요하면 환경공단 충전소 API(data.go.kr 키) 추가
   async function evItems() {
     await mapReady;
-    const S = kakao.maps.services.Status, all = [];
-    await new Promise((ok, fail) => new kakao.maps.services.Places().keywordSearch('전기차충전소', (res, status, pg) => {
-      if (status === S.ZERO_RESULT) return ok();
-      if (status !== S.OK) return fail(new Error('충전소 검색 실패'));
-      all.push(...res);
-      pg.hasNextPage ? pg.nextPage() : ok();
-    }, { location: new kakao.maps.LatLng(place.lat, place.lon), radius: +near.radius.value, sort: kakao.maps.services.SortBy.DISTANCE }));
-    return all.filter(p => p.category_name.includes('충전소')).map(p => ({  // 설치업체 등 충전소 아닌 곳 제외
-      lat: +p.y, lon: +p.x, rank: +p.distance, pin: '⚡', head: '⚡ ' + km(p.distance),
-      name: p.place_name, sub: p.road_address_name || p.address_name,
-      popup: `<b>${esc(p.place_name)}</b><br>${km(p.distance)} · <a href="${esc(p.place_url)}" target="_blank" rel="noopener">카카오맵에서 보기</a>` }));
+    const [general, sc] = await Promise.all([nearbyKeyword('전기차충전소'), nearbyKeyword('슈퍼차저')]);
+    const byId = new Map([...general, ...sc].filter(p => p.category_name.includes('충전소')).map(p => [p.id, p]));  // 중복 제거, 충전소만
+    return [...byId.values()].sort((a, b) => a.distance - b.distance).map(p => {
+      const isSc = /[수슈]퍼차저/.test(p.place_name);
+      return { lat: +p.y, lon: +p.x, rank: +p.distance, kind: isSc ? 'sc' : 'ev', pin: '⚡',
+        head: `<span class="${isSc ? 'sc' : ''}">⚡ ${km(p.distance)}</span>`,
+        name: (isSc ? '[슈퍼차저] ' : '') + p.place_name, sub: p.road_address_name || p.address_name,
+        popup: `<b>${esc(p.place_name)}</b><br>${isSc ? '테슬라 슈퍼차저 · ' : ''}${km(p.distance)} · <a href="${esc(p.place_url)}" target="_blank" rel="noopener">카카오맵에서 보기</a>` };
+    });
   }
 
   // 주유소/충전소 전환: 충전소일 땐 유종 숨김
@@ -280,17 +292,20 @@
     const proj = map.getProjection();
     const min = Math.min(...markers.map(m => m.rank));
     const groups = [];
-    for (const m of [...markers].sort((a, b) => a.rank - b.rank)) {  // 순위 높은 곳이 묶음 대표
+    // 슈퍼차저 먼저, 그다음 순위(가격/거리) → 묶음 대표는 슈퍼차저 > 가장 싼/가까운 곳
+    const order = [...markers].sort((a, b) => (b.kind === 'sc') - (a.kind === 'sc') || a.rank - b.rank);
+    for (const m of order) {
       const pt = proj.containerPointFromCoords(m.pos);
-      const g = groups.find(g => Math.abs(g.pt.x - pt.x) < 80 && Math.abs(g.pt.y - pt.y) < 28);  // 깃발 크기 정도
+      const g = groups.find(g => Math.abs(g.pt.x - pt.x) < 80 && Math.abs(g.pt.y - pt.y) < 28);  // 깃발 크기 정도로 겹치면 묶음
       g ? g.members.push(m) : groups.push({ pt, members: [m] });
     }
     for (const { members: [lead, ...rest] } of groups) {
-      const best = !evMode && lead.rank === min;  // 빨강은 주유소 최저가만
+      const best = !evMode && lead.rank === min;  // 주유소 최저가는 빨강
+      const cls = best ? 'best' : lead.kind || '';  // 슈퍼차저가 든 묶음은 대표가 슈퍼차저 → 빨강
       const label = lead.pin + (rest.length ? ` 외 ${rest.length}` : '');
       const popup = rest.length ? [lead, ...rest].map(m => m.popup).join('<hr>') + '<br><small>확대하면 나뉘어 보여요</small>' : lead.popup;
-      addPin(lead.pos, `<div class="pin${best ? ' best' : ''}${evMode ? ' ev' : ''}"><span>${label}</span></div>`, popup,
-        { xAnchor: 0.5, yAnchor: 1, zIndex: best ? 500 : 100 }, pins);
+      addPin(lead.pos, `<div class="pin ${cls}"><span>${label}</span></div>`, popup,
+        { xAnchor: 0.5, yAnchor: 1, zIndex: best || cls === 'sc' ? 500 : 100 }, pins);
     }
   }
 
