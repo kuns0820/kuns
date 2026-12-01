@@ -18,13 +18,7 @@ function guard(req, res) {
     return false;
   }
   const pw = process.env.APP_PASSWORD || '';
-  if (!pw) {
-    if (process.env.VERCEL) {  // 공개 서버인데 비밀번호가 없으면 막음
-      json(res, 500, { error: '서버에 APP_PASSWORD가 설정되지 않았어요.' });
-      return false;
-    }
-    return true;  // 내 PC(로컬)는 비밀번호 없이
-  }
+  if (!pw) return true;  // 비밀번호 미설정이면 누구나 접속 (설정하면 페이지가 한 번 묻고 기억)
   const auth = req.headers.authorization || '';
   let given = '';
   try { given = Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString().split(':').slice(1).join(':'); } catch {}
