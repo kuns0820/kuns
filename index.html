@@ -72,11 +72,30 @@
   const list = document.getElementById('around'), found = document.getElementById('found'), cands = document.getElementById('cands');
   let place = null;  // 선택된 기준 위치 {lat, lon, name}
 
-  async function getJSON(url) {
-    const res = await fetch(url);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    return data;
+  // GitHub Pages에서 열면 조회는 Vercel 함수로 보냄 (키는 Vercel에만 있음). 그 외(로컬/Vercel)는 같은 서버
+  const VERCEL_URL = 'https://__VERCEL_HOST__';  // Vercel 배포 후 주소로 교체
+  const API = location.hostname.endsWith('github.io') ? VERCEL_URL : '';
+
+  let pw = '';
+  try { pw = localStorage.getItem('oilPw') || ''; } catch {}
+  const basic = s => 'Basic ' + btoa(String.fromCharCode(...new TextEncoder().encode('x:' + s)));
+
+  // 비밀번호가 필요하면(401) 한 번 물어보고 기억
+  async function getJSON(path) {
+    for (let i = 0; i < 3; i++) {
+      const res = await fetch(API + path, { headers: pw ? { Authorization: basic(pw) } : {} });
+      if (res.status === 401) {
+        const p = prompt(i ? '비밀번호가 틀렸어요. 다시 입력해 주세요' : '비밀번호를 입력해 주세요');
+        if (p === null) throw new Error('비밀번호가 있어야 볼 수 있어요. 새로고침 후 입력해 주세요.');
+        pw = p;
+        try { localStorage.setItem('oilPw', p); } catch {}
+        continue;
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      return data;
+    }
+    throw new Error('비밀번호가 맞지 않아요. 새로고침 후 다시 입력해 주세요.');
   }
 
   // 카카오 장소검색: 주소 검색 + 키워드(장소명) 검색을 같이 돌려 합침
@@ -139,18 +158,18 @@
   }
 
   // 지도: 카카오맵. 🚩 = 검색 위치, 가격 깃발 = 주유소 (빨강 = 최저가)
-  const KAKAO_KEY = '__KAKAO_JS_KEY__';  // 서버가 .env의 KAKAO_JS_KEY로 바꿔 넣음
   const mapEl = document.getElementById('map');
   let map, info, overlays = [], pins = [], markers = [], lastLevel = null;
 
-  const mapReady = new Promise((ok, fail) => {
-    if (!/^[0-9a-f]{32}$/.test(KAKAO_KEY)) return fail(new Error('.env에 KAKAO_JS_KEY를 넣고 서버를 다시 켜 주세요.'));
+  // 카카오 JS 키는 서버(/api/config)에서 받아옴 — 저장소에 키를 두지 않기 위해
+  const mapReady = getJSON('/api/config').then(({ kakaoKey }) => new Promise((ok, fail) => {
+    if (!/^[0-9a-f]{32}$/.test(kakaoKey)) return fail(new Error('서버에 KAKAO_JS_KEY가 설정되지 않았어요.'));
     const s = document.createElement('script');
-    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_KEY}&libraries=services&autoload=false`;
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${kakaoKey}&libraries=services&autoload=false`;
     s.onload = () => window.kakao?.maps ? kakao.maps.load(ok) : fail(new Error('카카오맵을 불러오지 못했어요. 키/도메인 설정을 확인해 주세요.'));
     s.onerror = () => fail(new Error('카카오맵을 불러오지 못했어요. 키/도메인 설정을 확인해 주세요.'));
     document.head.append(s);
-  }).then(() => {
+  })).then(() => {
     map = new kakao.maps.Map(mapEl, { center: new kakao.maps.LatLng(37.5665, 126.978), level: 8 });
     info = new kakao.maps.CustomOverlay({ yAnchor: 1, zIndex: 2000 });
     kakao.maps.event.addListener(map, 'click', () => info.setMap(null));

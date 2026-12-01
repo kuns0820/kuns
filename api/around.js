@@ -1,11 +1,11 @@
 // GET /api/around?lat&lon&prodcd&radius → 반경 내 주유소 (가격순)
-const { authorized, json, opinet, wgs84ToKatec, katecToWgs84, RING } = require('./_lib');
+const { guard, json, opinet, wgs84ToKatec, katecToWgs84, RING } = require('./_lib');
 
 const PRODS = new Set(['C004', 'B027', 'D047', 'B034', 'K015']);
 const RADII = new Set(['1000', '3000', '5000', '10000']);
 
 module.exports = async (req, res) => {
-  if (!authorized(req, res)) return;
+  if (!guard(req, res)) return;
   const q = new URL(req.url, 'http://x').searchParams;
   const lat = +q.get('lat'), lon = +q.get('lon');
   const prodcd = q.get('prodcd') || 'C004', radius = q.get('radius') || '3000';

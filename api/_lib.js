@@ -1,15 +1,26 @@
 // 공용 함수 (파일명이 _로 시작해서 Vercel이 API로 노출하지 않음)
 const crypto = require('node:crypto');
 
-const PASSWORD = () => process.env.APP_PASSWORD || '';
+// 이 API를 부를 수 있는 페이지 주소 (GitHub Pages, 로컬)
+const ORIGINS = new Set(['https://kuns0820.github.io', 'http://localhost:8000']);
 
-/** 비밀번호 확인. 통과 못 하면 401(브라우저 로그인 창)을 보내고 false. */
-function authorized(req, res) {
-  const pw = PASSWORD();
+/** CORS 처리 + 비밀번호 확인. 요청을 계속 처리해도 되면 true. */
+function guard(req, res) {
+  const origin = req.headers.origin;
+  if (ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization');
+    res.setHeader('Vary', 'Origin');
+  }
+  if (req.method === 'OPTIONS') {  // 브라우저 사전 확인 요청
+    res.statusCode = 204;
+    res.end();
+    return false;
+  }
+  const pw = process.env.APP_PASSWORD || '';
   if (!pw) {
     if (process.env.VERCEL) {  // 공개 서버인데 비밀번호가 없으면 막음
-      res.statusCode = 500;
-      res.end('APP_PASSWORD 환경변수를 설정해 주세요.');
+      json(res, 500, { error: '서버에 APP_PASSWORD가 설정되지 않았어요.' });
       return false;
     }
     return true;  // 내 PC(로컬)는 비밀번호 없이
@@ -19,10 +30,8 @@ function authorized(req, res) {
   try { given = Buffer.from(auth.replace(/^Basic /, ''), 'base64').toString().split(':').slice(1).join(':'); } catch {}
   const a = Buffer.from(given), b = Buffer.from(pw);
   if (auth.startsWith('Basic ') && a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
-  // 브라우저 기본 로그인 창 (아이디는 아무거나, 한 번 넣으면 브라우저가 기억)
-  res.statusCode = 401;
-  res.setHeader('WWW-Authenticate', 'Basic realm="oil", charset="UTF-8"');
-  res.end();
+  // 401만 보냄 (WWW-Authenticate 없이 → 브라우저 기본 로그인 창 대신 페이지가 비밀번호를 물어봄)
+  json(res, 401, { error: '비밀번호가 필요해요' });
   return false;
 }
 
@@ -104,4 +113,4 @@ function katecToWgs84(x, y) {
 // ponytail: 10km 전용 배치. 더 큰 반경이 필요하면 둘레를 한 겹 더 추가
 const RING = [[0, 0], ...Array.from({ length: 8 }, (_, k) => [7500 * Math.cos(k * Math.PI / 4), 7500 * Math.sin(k * Math.PI / 4)])];
 
-module.exports = { authorized, json, opinet, wgs84ToKatec, katecToWgs84, RING };
+module.exports = { guard, json, opinet, wgs84ToKatec, katecToWgs84, RING };
