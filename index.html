@@ -162,7 +162,8 @@
   let map, info, overlays = [], pins = [], markers = [], lastLevel = null;
 
   // 카카오 JS 키는 서버(/api/config)에서 받아옴 — 저장소에 키를 두지 않기 위해
-  const mapReady = getJSON('/api/config').then(({ kakaoKey }) => new Promise((ok, fail) => {
+  const config = getJSON('/api/config');
+  const mapReady = config.then(({ kakaoKey }) => new Promise((ok, fail) => {
     if (!/^[0-9a-f]{32}$/.test(kakaoKey)) return fail(new Error('서버에 KAKAO_JS_KEY가 설정되지 않았어요.'));
     const s = document.createElement('script');
     s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${kakaoKey}&libraries=services&autoload=false`;
@@ -263,7 +264,15 @@
   try { place = JSON.parse(localStorage.getItem('oilPlace')); } catch {}
   near.addEventListener('submit', searchPlace);
   near.addEventListener('change', e => e.target.name !== 'addr' && loadNear());
-  loadNear();
+
+  // 기본 위치(서버 환경변수 DEFAULT_PLACE)가 있으면 열 때마다 그곳 기준, 없으면 마지막 검색 위치
+  Promise.all([config, mapReady]).then(async ([{ defaultPlace }]) => {
+    if (!defaultPlace) return loadNear();
+    const [hit] = await kakaoSearch(defaultPlace);
+    if (!hit) return loadNear();
+    near.addr.value = defaultPlace;
+    pick(hit);
+  }).catch(() => loadNear());
 </script>
 </body>
 </html>
