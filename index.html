@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>오늘의 유가</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1b1d21; --sub:#6b7280; --line:#e5e7eb; --accent:#2563eb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111317; --card:#1b1e24; --text:#e8eaed; --sub:#9aa0a6; --line:#2c3038; --accent:#60a5fa; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:24px 16px; }
+  h1 { font-size:22px; margin:0 0 16px; }
+  h2 { font-size:16px; margin:0 0 12px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  form { display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
+  input[name=addr] { flex:1 1 220px; }
+  button { padding:6px 14px; border-radius:6px; border:0; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+  input, select { padding:6px 8px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--text); font:inherit; }
+  ol { margin:0; padding:0; list-style:none; }
+  li { display:flex; gap:12px; padding:10px 0; border-top:1px solid var(--line); }
+  li:first-child { border-top:0; }
+  .price { min-width:72px; font-weight:700; font-variant-numeric:tabular-nums; color:var(--accent); }
+  .addr { color:var(--sub); font-size:13px; }
+  .msg { color:var(--sub); }
+  #cands button { display:block; width:100%; margin:0 0 6px; text-align:left; background:transparent; color:var(--text); border:1px solid var(--line); }
+  #cands button:hover { border-color:var(--accent); }
+  #map { height:340px; border-radius:8px; margin-bottom:12px; border:1px solid var(--line); }
+  #map .msg { display:grid; place-items:center; height:100%; padding:16px; text-align:center; }
+  .pin { white-space:nowrap; padding-bottom:5px; cursor:pointer; }
+  .pin span { position:relative; display:inline-block; padding:2px 6px; border-radius:6px; background:#2563eb; color:#fff; font:700 12px/1.4 sans-serif; box-shadow:0 1px 3px #0005; }
+  .pin span::after { content:""; position:absolute; left:50%; bottom:-5px; margin-left:-5px; border:5px solid transparent; border-bottom:0; border-top-color:#2563eb; }
+  .pin.best span { background:#dc2626; } .pin.best span::after { border-top-color:#dc2626; }
+  .pin.home { font-size:28px; line-height:1; padding:0; }
+  .info hr { border:0; border-top:1px solid #e5e7eb; margin:4px 0; }
+  .info { margin-bottom:8px; padding:6px 10px; border-radius:8px; background:#fff; color:#1b1d21; font-size:13px; box-shadow:0 2px 6px #0004; white-space:nowrap; }
+  #around li { cursor:pointer; } #around li.msg { cursor:default; }
+</style>
+</head>
+<body>
+<main>
+  <h1>오늘의 유가</h1>
+
+  <section>
+    <h2>내 주변 주유소</h2>
+    <form id="near">
+      <input name="addr" placeholder="주소 또는 장소명 (예: 스타벅스 낙성대, 은마아파트)" maxlength="100" required aria-label="주소 또는 장소명">
+      <select name="prodcd" aria-label="유종">
+        <option value="C004">실내등유</option><option value="B027">휘발유</option>
+        <option value="D047">경유</option><option value="B034">고급휘발유</option><option value="K015">LPG</option>
+      </select>
+      <select name="radius" aria-label="반경">
+        <option value="1000">1km</option><option value="3000" selected>3km</option><option value="5000">5km</option><option value="10000">10km</option>
+      </select>
+      <button>검색</button>
+    </form>
+    <div id="cands"></div>
+    <p id="found" class="addr"></p>
+    <div id="map"></div>
+    <ol id="around"><li class="msg">주소를 입력하고 검색하세요.</li></ol>
+  </section>
+
+</main>
+
+<script>
+  const won = n => Math.round(n).toLocaleString('ko-KR') + '원';
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+  const near = document.getElementById('near');
+  const list = document.getElementById('around'), found = document.getElementById('found'), cands = document.getElementById('cands');
+  let place = null;  // 선택된 기준 위치 {lat, lon, name}
+
+  async function getJSON(url) {
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    return data;
+  }
+
+  // 카카오 장소검색: 주소 검색 + 키워드(장소명) 검색을 같이 돌려 합침
+  function kakaoSearch(q) {
+    const S = kakao.maps.services.Status;
+    const run = (fn, toHit) => new Promise((ok, fail) => fn((res, status) =>
+      status === S.OK ? ok(res.map(toHit)) : status === S.ZERO_RESULT ? ok([]) : fail(new Error('카카오 검색 실패'))));
+    return Promise.all([
+      run(cb => new kakao.maps.services.Geocoder().addressSearch(q, cb),
+        r => ({ lat: +r.y, lon: +r.x, name: r.road_address?.address_name || r.address_name })),
+      run(cb => new kakao.maps.services.Places().keywordSearch(q, cb, { size: 10 }),
+        p => ({ lat: +p.y, lon: +p.x, name: `${p.place_name} · ${p.road_address_name || p.address_name}` })),
+    ]).then(([a, k]) => [...a, ...k].slice(0, 10));
+  }
+
+  // 1단계: 주소/장소명 → 후보. 1개면 바로 조회, 여러 개면 고르게 함
+  async function searchPlace(e) {
+    e.preventDefault();
+    cands.innerHTML = ''; found.textContent = '';
+    list.innerHTML = '<li class="msg">위치 찾는 중…</li>';
+    try {
+      const q = near.addr.value.trim();
+      if (!q || q.length > 100) throw new Error('주소나 장소명을 100자 이내로 입력해 주세요');
+      try { await mapReady; } catch { throw new Error('카카오맵이 안 떠서 검색할 수 없어요. 위 지도 안내를 확인해 주세요.'); }
+      const hits = await kakaoSearch(q);
+      if (!hits.length) throw new Error('찾지 못했어요. 다른 이름이나 주소로 해 보세요.');
+      if (hits.length === 1) return pick(hits[0]);
+      list.innerHTML = '<li class="msg">기준 위치를 골라 주세요.</li>';
+      cands.innerHTML = hits.map((h, i) => `<button type="button" data-i="${i}">${esc(h.name)}</button>`).join('');
+      cands.onclick = ev => { const b = ev.target.closest('button'); if (b) pick(hits[b.dataset.i]); };
+    } catch (err) {
+      list.innerHTML = `<li class="msg">${esc(err.message)}</li>`;
+    }
+  }
+
+  function pick(h) {
+    place = h;
+    cands.innerHTML = '';
+    try { localStorage.setItem('oilPlace', JSON.stringify(h)); } catch {}
+    loadNear();
+  }
+
+  // 2단계: 기준 위치 주변 주유소
+  async function loadNear() {
+    if (!place) return;
+    try { localStorage.setItem('oilNear', new URLSearchParams(new FormData(near)).toString()); } catch {}
+    found.textContent = '기준 위치: ' + place.name;
+    list.innerHTML = '<li class="msg">찾는 중…</li>';
+    try {
+      const st = await getJSON('/api/around?' + new URLSearchParams({
+        lat: place.lat, lon: place.lon, prodcd: near.prodcd.value, radius: near.radius.value }));
+      list.innerHTML = st.length
+        ? st.map((o, i) => `<li data-i="${i}"><span class="price">${won(o.PRICE)}</span>
+            <span>${esc(o.OS_NM)}<br><span class="addr">${(o.DISTANCE / 1000).toFixed(1)}km</span></span></li>`).join('')
+        : '<li class="msg">반경 안에 해당 유종을 파는 주유소가 없어요. 반경을 늘려 보세요.</li>';
+      drawMap(st);
+    } catch (err) {
+      list.innerHTML = `<li class="msg">${esc(err.message)}</li>`;
+    }
+  }
+
+  // 지도: 카카오맵. 🚩 = 검색 위치, 가격 깃발 = 주유소 (빨강 = 최저가)
+  const KAKAO_KEY = '__KAKAO_JS_KEY__';  // 서버가 .env의 KAKAO_JS_KEY로 바꿔 넣음
+  const mapEl = document.getElementById('map');
+  let map, info, overlays = [], pins = [], markers = [], lastLevel = null;
+
+  const mapReady = new Promise((ok, fail) => {
+    if (!/^[0-9a-f]{32}$/.test(KAKAO_KEY)) return fail(new Error('.env에 KAKAO_JS_KEY를 넣고 서버를 다시 켜 주세요.'));
+    const s = document.createElement('script');
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_KEY}&libraries=services&autoload=false`;
+    s.onload = () => window.kakao?.maps ? kakao.maps.load(ok) : fail(new Error('카카오맵을 불러오지 못했어요. 키/도메인 설정을 확인해 주세요.'));
+    s.onerror = () => fail(new Error('카카오맵을 불러오지 못했어요. 키/도메인 설정을 확인해 주세요.'));
+    document.head.append(s);
+  }).then(() => {
+    map = new kakao.maps.Map(mapEl, { center: new kakao.maps.LatLng(37.5665, 126.978), level: 8 });
+    info = new kakao.maps.CustomOverlay({ yAnchor: 1, zIndex: 2000 });
+    kakao.maps.event.addListener(map, 'click', () => info.setMap(null));
+    // 확대/축소가 끝나면 깃발을 다시 묶음 (이동만 했을 땐 겹침이 안 바뀌어서 생략)
+    kakao.maps.event.addListener(map, 'idle', () => map.getLevel() !== lastLevel && layoutPins());
+  }).catch(err => { mapEl.innerHTML = `<p class="msg">${esc(err.message)}</p>`; throw err; });
+  mapReady.catch(() => {});  // 지도 없이도 목록은 동작
+
+  function showInfo(pos, html) {
+    info.setContent(`<div class="info">${html}</div>`);
+    info.setPosition(pos);
+    info.setMap(map);
+  }
+
+  function addPin(pos, html, popup, opt, bucket = overlays) {
+    const el = document.createElement('div');
+    el.innerHTML = html;
+    el.onclick = () => showInfo(pos, popup);
+    const o = new kakao.maps.CustomOverlay({ position: pos, content: el, clickable: true, ...opt });
+    o.setMap(map);
+    bucket.push(o);
+  }
+
+  // 화면에서 겹치는 주유소 깃발은 하나로 묶음: 가장 싼 곳 가격 + "외 N", 누르면 묶인 목록
+  function layoutPins() {
+    pins.forEach(o => o.setMap(null));
+    pins = [];
+    lastLevel = map.getLevel();
+    const proj = map.getProjection();
+    const min = Math.min(...markers.map(m => m.price));
+    const groups = [];
+    for (const m of [...markers].sort((a, b) => a.price - b.price)) {  // 싼 곳이 묶음 대표
+      const pt = proj.containerPointFromCoords(m.pos);
+      const g = groups.find(g => Math.abs(g.pt.x - pt.x) < 80 && Math.abs(g.pt.y - pt.y) < 28);  // 깃발 크기 정도
+      g ? g.members.push(m) : groups.push({ pt, members: [m] });
+    }
+    for (const { members: [lead, ...rest] } of groups) {
+      const best = lead.price === min;
+      const label = won(lead.price) + (rest.length ? ` 외 ${rest.length}` : '');
+      const popup = rest.length ? [lead, ...rest].map(m => m.popup).join('<hr>') + '<br><small>확대하면 나뉘어 보여요</small>' : lead.popup;
+      addPin(lead.pos, `<div class="pin${best ? ' best' : ''}"><span>${label}</span></div>`, popup,
+        { xAnchor: 0.5, yAnchor: 1, zIndex: best ? 500 : 100 }, pins);
+    }
+  }
+
+  async function drawMap(st) {
+    try { await mapReady; } catch { return; }
+    overlays.forEach(o => o.setMap(null));
+    overlays = [];
+    info.setMap(null);
+    const center = new kakao.maps.LatLng(place.lat, place.lon);
+    const r = +near.radius.value;
+    const circle = new kakao.maps.Circle({ center, radius: r, strokeWeight: 1, strokeColor: '#2563eb',
+      strokeOpacity: 0.8, fillColor: '#2563eb', fillOpacity: 0.05 });
+    circle.setMap(map);
+    overlays.push(circle);
+
+    addPin(center, '<div class="pin home">🚩</div>', '검색 위치<br>' + esc(place.name),
+      { xAnchor: 0.15, yAnchor: 0.95, zIndex: 1000 });
+    markers = st.map(o => ({
+      pos: new kakao.maps.LatLng(o.lat, o.lon),
+      price: +o.PRICE,
+      popup: `<b>${esc(o.OS_NM)}</b><br>${won(o.PRICE)} · ${(o.DISTANCE / 1000).toFixed(1)}km`,
+    }));
+
+    // 반경 원이 다 보이게 (위도 1도 ≈ 111km)
+    const dLat = r / 111000, dLon = r / (111000 * Math.cos(place.lat * Math.PI / 180));
+    map.setBounds(new kakao.maps.LatLngBounds(
+      new kakao.maps.LatLng(place.lat - dLat, place.lon - dLon),
+      new kakao.maps.LatLng(place.lat + dLat, place.lon + dLon)));
+    layoutPins();     // 지도가 안 움직이면 idle이 안 오므로 여기서 한 번 그리고
+    lastLevel = null; // 움직였다면 이동이 끝난 뒤(idle) 정확한 화면 기준으로 다시 묶음
+  }
+
+  list.addEventListener('click', e => {
+    const li = e.target.closest('li[data-i]');
+    if (!li || !map) return;
+    const m = markers[li.dataset.i];
+    map.setLevel(Math.min(map.getLevel(), 4));
+    map.setCenter(m.pos);
+    showInfo(m.pos, m.popup);
+    mapEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+
+  function restore(f, key) {
+    try {
+      for (const [k, v] of new URLSearchParams(localStorage.getItem(key) || '')) if (f.elements[k]) f.elements[k].value = v;
+    } catch {}
+  }
+  restore(near, 'oilNear');
+  try { place = JSON.parse(localStorage.getItem('oilPlace')); } catch {}
+  near.addEventListener('submit', searchPlace);
+  near.addEventListener('change', e => e.target.name !== 'addr' && loadNear());
+  loadNear();
+</script>
+</body>
+</html>
